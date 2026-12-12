@@ -288,12 +288,12 @@ input[type="file"] { display: none; }
         <div class="upload-card-title">
           Chart 1 <span class="gender-badge male">Male</span>
         </div>
-        <div class="upload-zone" id="zone-male" aria-disabled="true" style="cursor:default">
+        <div class="upload-zone" id="zone-male" onclick="document.getElementById('file-male').click()">
           <div class="upload-icon">📄</div>
-          <div class="upload-text">PDF upload temporarily unavailable</div>
+          <div class="upload-text">Upload AstroSage KP PDF</div>
           <div class="upload-filename" id="fname-male"></div>
         </div>
-        <input type="file" id="file-male" accept=".pdf" disabled>
+        <input type="file" id="file-male" accept=".pdf" onchange="handlePDF('male',this)">
         <div class="parsed-info" id="parsed-male" style="display:none">
           <div class="parsed-info-row" id="parsed-male-text"></div>
         </div>
@@ -374,12 +374,12 @@ input[type="file"] { display: none; }
         <div class="upload-card-title">
           Chart 2 <span class="gender-badge female">Female</span>
         </div>
-        <div class="upload-zone" id="zone-female" aria-disabled="true" style="cursor:default">
+        <div class="upload-zone" id="zone-female" onclick="document.getElementById('file-female').click()">
           <div class="upload-icon">📄</div>
-          <div class="upload-text">PDF upload temporarily unavailable</div>
+          <div class="upload-text">Upload AstroSage KP PDF</div>
           <div class="upload-filename" id="fname-female"></div>
         </div>
-        <input type="file" id="file-female" accept=".pdf" disabled>
+        <input type="file" id="file-female" accept=".pdf" onchange="handlePDF('female',this)">
         <div class="parsed-info" id="parsed-female" style="display:none">
           <div class="parsed-info-row" id="parsed-female-text"></div>
         </div>
@@ -515,13 +515,158 @@ input[type="file"] { display: none; }
   </div>
 </div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script>
+// ── PDF.js setup ──
+pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
 const PLANETS = ['Sun','Moon','Mars','Mercury','Jupiter','Venus','Saturn','Rahu','Ketu'];
 const ABBR = {SUN:'Sun',MON:'Moon',MAR:'Mars',MER:'Mercury',JUP:'Jupiter',VEN:'Venus',SAT:'Saturn',RAH:'Rahu',KET:'Ketu'};
 const SIGNS = ['Pisces','Aries','Taurus','Gemini','Cancer','Leo','Virgo','Libra','Scorpio','Sagittarius','Capricorn','Aquarius'];
 const SIGN_PAT = SIGNS.join('|');
 
 let charts = { male: null, female: null };
+
+// ── PDF Parser ──
+async function parsePDF(file) {
+  const buf = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+
+  // pdf.js gives one giant string per page — collect all pages
+  let fullText = '';
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+    // Join all text items with spaces
+    fullText += ' ' + content.items.map(it => it.str).join(' ');
+  }
+
+  const ABBR = {SUN:'Sun',MON:'Moon',MAR:'Mars',MER:'Mercury',JUP:'Jupiter',VEN:'Venus',SAT:'Saturn',RAH:'Rahu',KET:'Ketu'};
+  const SIGNS = ['Aries','Taurus','Gemini','Cancer','Leo','Virgo','Libra','Scorpio','Sagittarius','Capricorn','Aquarius','Pisces'];
+  const SIGN_PAT = SIGNS.join('|');
+  const data = { cusps:{}, planet_sig:{}, planet_signs:{}, name:'', lagna:'', moon_sign:'', sex:'', dob:'' };
+
+  // ── Name ──
+  const nm = fullText.match(/Name\s+([A-Za-z ]+?)\s+(?:Ayan|Sunrise|http)/);
+  if (nm) data.name = nm[1].trim();
+
+  // ── Sex ──
+  const sx = fullText.match(/Sex\s+(Male|Female)/);
+  if (sx) data.sex = sx[1];
+
+  // ── DOB ──
+  const db = fullText.match(/Date\s+([\d.]+)/);
+  if (db) data.dob = db[1];
+
+  // ── Lagna ──
+  const lg = fullText.match(new RegExp(`Lagna\\s+(${SIGN_PAT})`));
+  if (lg) data.lagna = lg[1];
+
+  // ── Moon sign ──
+  const ms = fullText.match(new RegExp(`Rashi\\s+(${SIGN_PAT})`));
+  if (ms) data.moon_sign = ms[1];
+
+  // ── Cuspal positions ──
+  // Pattern: "1   071-41-00   MER   RAH   SAT   MON"
+  const cuspRe = /\b(\d{1,2})\s+(\d{3}-\d{2}-\d{2})\s+([A-Z]{3})\s+([A-Z]{3})\s+([A-Z]{3})\s+([A-Z]{3})/g;
+  let cm;
+  while ((cm = cuspRe.exec(fullText)) !== null) {
+    const h = parseInt(cm[1]);
+    if (h >= 1 && h <= 12) {
+      data.cusps[h] = {
+        rl: ABBR[cm[3]]||cm[3],
+        nl: ABBR[cm[4]]||cm[4],
+        sl: ABBR[cm[5]]||cm[5],
+        ss: ABBR[cm[6]]||cm[6],
+      };
+    }
+  }
+
+  // ── Planet signs from degree ──
+  // Pattern: "Sun   322-18-42" or "Mercury   304-24-29"
+  for (const planet of PLANETS) {
+    const pm = fullText.match(new RegExp(`\\b${planet}\\s+(\\d{3})-\\d{2}-\\d{2}`));
+    if (pm) {
+      const deg = parseInt(pm[1]);
+      data.planet_signs[planet] = SIGNS[Math.floor(deg / 30) % 12];
+    }
+  }
+
+  // ── Planet significations ──
+  // AstroSage PDFs are multi-column: the Planet Signification table
+  // is interleaved with Dasha table text. We locate the "Planet House"
+  // label and then match each planet by name from that section.
+  let sigParsed = false;
+
+  const phIdx = fullText.indexOf('Planet House');
+  const sigStart = phIdx >= 0 ? phIdx : fullText.indexOf('Planet Signification');
+
+  if (sigStart >= 0) {
+    const sigSection = fullText.slice(sigStart, sigStart + 700);
+    for (const planet of PLANETS) {
+      // Match "PlanetName digit digit ..." immediately after the planet name
+      const pm = sigSection.match(new RegExp(`\\b${planet}\\s+((\\d{1,2}\\s+)+)`, 'i'));
+      if (pm) {
+        const nums = pm[1].trim().split(/\s+/).map(Number).filter(n => n >= 1 && n <= 12);
+        if (nums.length >= 1) { data.planet_sig[planet] = nums; sigParsed = true; }
+      }
+    }
+  }
+
+  // Fallback: abbreviated planet rows e.g. "SUN 1 4 7 9" (if full-name strategy failed)
+  if (!sigParsed || Object.keys(data.planet_sig).length < 5) {
+    for (const [abbr, planet] of Object.entries(ABBR)) {
+      if (data.planet_sig[planet]) continue; // already parsed
+      const pm = fullText.match(new RegExp(`\\b${abbr}\\s+((\\d{1,2}\\s+){1,12})`));
+      if (pm) {
+        const nums = pm[1].trim().split(/\s+/).map(Number).filter(n => n >= 1 && n <= 12);
+        if (nums.length >= 1) data.planet_sig[planet] = nums;
+      }
+    }
+  }
+
+  return data;
+}
+
+// ── Handle PDF upload ──
+async function handlePDF(gender, input) {
+  const file = input.files[0];
+  if (!file) return;
+
+  document.getElementById(`fname-${gender}`).textContent = file.name;
+  document.getElementById(`zone-${gender}`).classList.add('has-file');
+  document.getElementById('loading-msg').style.display = 'block';
+  document.getElementById('loading-msg').textContent = 'Parsing PDF…';
+
+  try {
+    const data = await parsePDF(file);
+
+    // Warn if critical data is missing but still allow proceeding
+    const hasCusps   = Object.keys(data.cusps).length >= 6;
+    const hasSigs    = Object.keys(data.planet_sig).length >= 7;
+    const warnings   = [];
+    if (!hasCusps)  warnings.push('cusp sub-lords missing (check PDF format)');
+    if (!hasSigs)   warnings.push('planet significations missing (check PDF format)');
+
+    charts[gender] = data;
+
+    const warnHtml = warnings.length
+      ? `<br><span style="color:var(--nature-mixed);font-size:10px;">⚠ ${warnings.join(' · ')}</span>`
+      : `<span style="color:var(--nature-support);font-size:10px;"> ✓ Parsed</span>`;
+
+    const info = `<span>${data.name || 'Unknown'}</span> · ${data.dob || ''} · ${data.place || ''} · Lagna: <span>${data.lagna || '?'}</span> · Moon: <span>${data.moon_sign || '?'}</span>${warnHtml}`;
+    document.getElementById(`parsed-${gender}-text`).innerHTML = info;
+    document.getElementById(`parsed-${gender}`).style.display = 'block';
+
+    checkReady();
+  } catch(e) {
+    console.error('PDF parse error:', e);
+    showError('Could not parse PDF: ' + e.message);
+  } finally {
+    document.getElementById('loading-msg').style.display = 'none';
+    document.getElementById('loading-msg').textContent = 'Analysing compatibility…';
+  }
+}
 
 function checkReady() {
   const ready = charts.male && charts.female;

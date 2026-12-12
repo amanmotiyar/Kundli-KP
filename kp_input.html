@@ -61,18 +61,19 @@
       <div class="pdf-upload-icon">📄</div>
       <div class="pdf-upload-text">
         <strong>Auto-fill from AstroSage PDF</strong>
-        <span>Enter your chart details manually below.</span>
+        <span>Upload your KP System report PDF from AstroSage.com — all fields fill automatically</span>
+        <span class="pdf-privacy-note">🔒 Processed entirely in your browser — PDF never leaves your device</span>
       </div>
       <div class="pdf-upload-actions">
         <label class="btn-primary pdf-upload-btn" for="pdf-file-input">
-          PDF upload temporarily unavailable
+          Choose PDF
         </label>
-        <input type="file" id="pdf-file-input" accept=".pdf" style="display:none" disabled>
+        <input type="file" id="pdf-file-input" accept=".pdf" style="display:none" onchange="handlePDFUpload(this)">
       </div>
     </div>
     <div class="pdf-status" id="pdf-status" style="display:none"></div>
     <div class="pdf-note">
-      PDF import is suspended while the PDF reader is updated.
+      After upload, you can still edit any field manually below.
       Sections are auto-filled — scroll down to verify.
     </div>
   </div>
@@ -347,10 +348,13 @@
 
 </div><!-- /wrapper -->
 
-
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script>
 // ── PDF.js setup ──────────────────────────────────
-
+if (typeof pdfjsLib !== 'undefined') {
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+}
 
 // ── Planet abbreviation map ───────────────────────
 const PMAP = {
@@ -448,8 +452,6 @@ function findCurrentDBA(text) {
 
 // ── Main PDF parser ───────────────────────────────
 async function handlePDFUpload(input) {
-  if (input) input.value = "";
-  return;
   const file = input.files[0];
   if (!file) return;
 
